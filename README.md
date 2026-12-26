@@ -13,27 +13,15 @@ pip install -r requirements.txt
 
 ### 2. Configure environment
 Copy `.env.example` to `.env`:
-```powershell
-# Windows (PowerShell)
-Copy-Item .env.example .env
-```
-```bash
-# Linux / macOS / WSL
-cp .env.example .env
-```
 
-> **Redis requirement:** Dispatch uses `GEOSEARCH` (Redis 6.2+) and Celery 5.3. On Windows, use Docker (`redis:7`) or WSL rather than the legacy Windows Redis 3.0 port, and point `REDIS_URL` in `.env` accordingly (e.g., `redis://localhost:6380/1`).
 
 ### 3. Seed demo users
 ```bash
 python -m scripts.seed
 ```
-
 ---
 
 ## Running Locally
-
-### Windows (PowerShell)
 
 **Terminal 1 — Flask Dev Server**
 ```powershell
@@ -44,20 +32,6 @@ python -m flask --app run:app run --debug --host 0.0.0.0 --port 8000
 ```powershell
 Get-Content .env | ForEach-Object { if ($_ -match '^\s*([^#][^=]*)=(.*)$') { [Environment]::SetEnvironmentVariable($matches[1].Trim(), $matches[2].Trim(), 'Process') } }
 python -m celery -A app.tasks.dispatch worker --pool=solo --loglevel=info
-```
-
-### Linux / macOS / WSL
-
-**Terminal 1 — Gunicorn**
-```bash
-set -a && . ./.env && set +a
-gunicorn -k gthread --threads 100 run:app -b 0.0.0.0:8000
-```
-
-**Terminal 2 — Celery Worker**
-```bash
-set -a && . ./.env && set +a
-celery -A app.tasks.dispatch worker --loglevel=info
 ```
 
 ---
@@ -76,8 +50,6 @@ Created by `python -m scripts.seed` — login via `POST /api/auth/login` with pa
 - `restaurant@tomato.test`
 - `rider@tomato.test`
 - `admin@tomato.test`
-
-> **Warning:** Do not seed these accounts on a public deployment—the credentials are public.
 
 ---
 
@@ -116,22 +88,6 @@ python tests/smoke_test.py
 
 ---
 
-## Feature Status
-
-| Area | Status | Notes |
-|---|---|---|
-| M1 — Auth, roles, validation | Partial | Unexpected 500s are not yet formatted as JSON errors |
-| M2 — Order state machine & idempotency | Implemented | — |
-| M3 — Rider locations & 60s offline TTL | Implemented | Redis `GEO` + `TTL` |
-| M4 — Dispatch worker | Implemented | Not load or race tested |
-| M5 — SSE tracking & ETA | Implemented | Straight-line ETA at `5 m/s` |
-| M6 — Signed payment webhook | Implemented | HMAC-SHA256 with replay protection |
-| M7 — AI support | Implemented | Groq tool calling + rules fallback |
-| OpenAPI `/docs` | Partial | Missing request/response schemas |
-| Route batching, surge, rate limiting | Not done | — |
-
----
-
 ## Project Layout
 
 ```text
@@ -147,12 +103,3 @@ scripts/        Database seed script
 tests/          Smoke test
 docs/           Project brief
 ```
-
----
-
-## AI Usage Log
-
-| Date | Tool | Used for | Human review |
-|---|---|---|---|
-| 2026-12-26 | Claude (Anthropic) | Generated starter code, Groq integration, README, and ARCHITECTURE.md | TODO |
-| Runtime | Groq (`openai/gpt-oss-120b`) | Generates `/api/support/ask` replies from tool data | n/a |

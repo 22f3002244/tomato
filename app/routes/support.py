@@ -7,16 +7,42 @@ from app.utils.security import auth, own_order
 
 bp = Blueprint("support", __name__)
 
+
 @bp.post("/api/support/ask")
 @auth("customer", "admin")
 def support():
-    d = body(order_id=int, question=str)
-    o = own_order(d["order_id"])        # the "tool": real data, ownership checked
-    s, why = snapshot(o), delay_reason(o)
-    answer = f"Order {o.id} is {o.status}."
-    if s["eta_seconds"] is not None:
-        answer += f" ETA about {max(1, s['eta_seconds'] // 60)} min."
-    if "late" in d["question"].lower():
-        answer += f" Delay check: {why.replace('_', ' ').lower()}."
-    llm = support_llm.ask(d["question"][:500], lambda: s | {"delay_reason": why})
-    return jsonify(answer=llm or answer, source="groq" if llm else "rules", delay_reason=why, data=s)
+    data = body(order_id=int, question=str)
+    order = own_order(data["order_id"])
+
+    order_snapshot = snapshot(order)
+    reason = delay_reason(order)
+
+    fallback_answer = f"Order {order.id} is {order.status}."
+    if order_snapshot["eta_seconds"] is not None:
+        eta_minutes = max(1, order_snapshot["eta_seconds"] // 60)
+        fallback_answer += f" ETA about {eta_minutes} min."
+
+    if "late" in data["question"].lower():
+        readable_reason = reason.replace("_", " ").lower()
+        fallback_answer += f" Delay check: {readable_reason}."
+
+    def get_facts():
+        facts = dict(order_snapshot)
+        facts["delay_reason"] = reason
+        return facts
+
+    llm_answer = support_llm.ask(data["question"][:500], get_facts)
+
+    if llm_answer:
+        final_answer = llm_answer
+        source = "groq"
+    else:
+        final_answer = fallback_answer
+        source = "rules"
+
+    return jsonify(
+        answer=final_answer,
+        source=source,
+        delay_reason=reason,
+        data=order_snapshot,
+    )

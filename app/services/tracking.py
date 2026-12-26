@@ -1,21 +1,52 @@
-import json, math
+import json
+import math
 from app.extensions import S, R
 from app.models import User
 
-def km(a, b):
-    p, q = math.radians(a[0]), math.radians(b[0])
-    h = math.sin((q - p) / 2) ** 2 + math.cos(p) * math.cos(q) * math.sin(math.radians(b[1] - a[1]) / 2) ** 2
+
+def km(point_a, point_b):
+    lat1 = math.radians(point_a[0])
+    lat2 = math.radians(point_b[0])
+    dlat = lat2 - lat1
+    dlng = math.radians(point_b[1] - point_a[1])
+
+    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlng / 2) ** 2
     return 12742 * math.asin(math.sqrt(h))
 
-def snapshot(o):
-    pos = R.geopos("riders:geo", o.rider_id)[0] if o.rider_id else None
-    data = o.json() | {"rider_location": None, "eta_seconds": None}
-    if pos and o.status in ("READY", "PICKED_UP"):
-        here, shop = (pos[1], pos[0]), S.get(User, o.restaurant_id)
-        stops = [here, (o.lat, o.lng)] if o.status == "PICKED_UP" else [here, (shop.lat, shop.lng), (o.lat, o.lng)]
-        data["rider_location"] = {"lat": here[0], "lng": here[1]}
-        data["eta_seconds"] = round(sum(km(x, y) for x, y in zip(stops, stops[1:])) / 5 * 1000)  # 5 m/s
+
+def snapshot(order):
+    pos = None
+    if order.rider_id:
+        pos = R.geopos("riders:geo", order.rider_id)[0]
+
+    data = dict(order.json())
+    data["rider_location"] = None
+    data["eta_seconds"] = None
+
+    if pos and order.status in ("READY", "PICKED_UP"):
+        rider_coords = (pos[1], pos[0])
+        customer_coords = (order.lat, order.lng)
+
+        if order.status == "PICKED_UP":
+            stops = [rider_coords, customer_coords]
+        else:
+            shop = S.get(User, order.restaurant_id)
+            shop_coords = (shop.lat, shop.lng)
+            stops = [rider_coords, shop_coords, customer_coords]
+
+        total_km = 0.0
+        for i in range(len(stops) - 1):
+            total_km += km(stops[i], stops[i + 1])
+
+        data["rider_location"] = {
+            "lat": rider_coords[0],
+            "lng": rider_coords[1],
+        }
+        data["eta_seconds"] = round(total_km / 5 * 1000)
+
     return data
 
-def publish(o):
-    R.publish(f"order:{o.id}", json.dumps(snapshot(o)))
+
+def publish(order):
+    payload = json.dumps(snapshot(order))
+    R.publish(f"order:{order.id}", payload)

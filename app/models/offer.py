@@ -8,6 +8,5 @@ class Offer(Base):
     rider_id = Column(Integer, index=True)
     status = Column(String, default="pending")
     expires = Column(Float)
-    # the database itself allows only ONE pending offer per order
     __table_args__ = (Index("one_pending", "order_id", unique=True,
         sqlite_where=text("status='pending'"), postgresql_where=text("status='pending'")),)

@@ -1,4 +1,5 @@
-import json, hashlib
+import json
+import hashlib
 from flask import Blueprint, request, jsonify, g, Response
 from sqlalchemy.exc import IntegrityError
 from app.extensions import S, R
@@ -11,81 +12,131 @@ from app.utils.security import auth, own_order
 
 bp = Blueprint("orders", __name__)
 
-FLOW = {("PLACED", "ACCEPTED"): {"restaurant"}, ("ACCEPTED", "READY"): {"restaurant"},
-        ("READY", "PICKED_UP"): {"rider"}, ("PICKED_UP", "DELIVERED"): {"rider"},
-        ("PLACED", "CANCELLED"): {"customer", "restaurant", "admin"},
-        ("ACCEPTED", "CANCELLED"): {"restaurant", "admin"}, ("READY", "CANCELLED"): {"admin"}}
+FLOW = {
+    ("PLACED", "ACCEPTED"): {"restaurant"},
+    ("ACCEPTED", "READY"): {"restaurant"},
+    ("READY", "PICKED_UP"): {"rider"},
+    ("PICKED_UP", "DELIVERED"): {"rider"},
+    ("PLACED", "CANCELLED"): {"customer", "restaurant", "admin"},
+    ("ACCEPTED", "CANCELLED"): {"restaurant", "admin"},
+    ("READY", "CANCELLED"): {"admin"},
+}
+
 
 @bp.post("/api/orders")
 @auth("customer")
 def create_order():
-    key = request.headers.get("Idempotency-Key")
-    d = body(restaurant_id=int, items=list)
-    shop = S.get(User, d["restaurant_id"])
-    if not key or not shop or shop.role != "restaurant" or not d["items"]:
+    idem_key = request.headers.get("Idempotency-Key")
+    data = body(restaurant_id=int, items=list)
+    shop = S.get(User, data["restaurant_id"])
+
+    if not idem_key or not shop or shop.role != "restaurant" or not data["items"]:
         raise Err("VALIDATION", "Idempotency-Key, restaurant and items required")
+
+    total = 0.0
     try:
-        if any(i["qty"] <= 0 or i["price"] <= 0 for i in d["items"]):
-            raise ValueError
-        total = round(sum(i["qty"] * i["price"] for i in d["items"]), 2)
+        for item in data["items"]:
+            if item["qty"] <= 0 or item["price"] <= 0:
+                raise ValueError("Invalid item values")
+            total += item["qty"] * item["price"]
+        total = round(total, 2)
     except (KeyError, TypeError, ValueError):
         raise Err("VALIDATION", "each item needs positive qty and price")
-    digest = hashlib.sha256(json.dumps(d, sort_keys=True).encode()).hexdigest()
-    o = Order(customer_id=g.uid, restaurant_id=shop.id, total=total, idem_key=key, body_hash=digest,
-              lat=d.get("lat", shop.lat), lng=d.get("lng", shop.lng))
-    S.add(o)
+
+    body_hash = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+
+    order = Order(
+        customer_id=g.uid,
+        restaurant_id=shop.id,
+        total=total,
+        idem_key=idem_key,
+        body_hash=body_hash,
+        lat=data.get("lat", shop.lat),
+        lng=data.get("lng", shop.lng),
+    )
+
+    S.add(order)
     try:
         S.commit()
     except IntegrityError:
         S.rollback()
-        o = S.query(Order).filter_by(customer_id=g.uid, idem_key=key).one()
-        if o.body_hash != digest:
+        existing_order = S.query(Order).filter_by(customer_id=g.uid, idem_key=idem_key).one()
+        if existing_order.body_hash != body_hash:
             raise Err("IDEMPOTENCY_MISMATCH", "key reused with a different body", 422)
-        return jsonify(o.json()), 200
-    return jsonify(o.json()), 201
+        return jsonify(existing_order.json()), 200
+
+    return jsonify(order.json()), 201
+
 
 @bp.get("/api/orders/<int:oid>")
 @auth()
 def get_order(oid):
-    return jsonify(own_order(oid).json())
+    order = own_order(oid)
+    return jsonify(order.json())
+
 
 @bp.post("/api/orders/<int:oid>/status")
 @auth()
 def set_status(oid):
-    new, o = body(status=str)["status"], own_order(oid)
-    old, rider = o.status, o.rider_id
-    if (old, new) not in FLOW:
-        raise Err("ILLEGAL_TRANSITION", f"{old} to {new} is not allowed", 409)
-    if g.role not in FLOW[(old, new)]:
+    data = body(status=str)
+    new_status = data["status"]
+    order = own_order(oid)
+    old_status = order.status
+    rider_id = order.rider_id
+
+    if (old_status, new_status) not in FLOW:
+        raise Err("ILLEGAL_TRANSITION", f"{old_status} to {new_status} is not allowed", 409)
+
+    if g.role not in FLOW[(old_status, new_status)]:
         raise Err("FORBIDDEN", "your role cannot do this", 403)
-    if new == "ACCEPTED" and not o.paid:
+
+    if new_status == "ACCEPTED" and not order.paid:
         raise Err("PAYMENT_REQUIRED", "order is not paid", 409)
-    if not S.query(Order).filter_by(id=oid, status=old).update({"status": new}):
+
+    updated = S.query(Order).filter_by(id=oid, status=old_status).update({"status": new_status})
+    if not updated:
         raise Err("CONFLICT", "order changed, retry", 409)
-    if rider and new in ("DELIVERED", "CANCELLED"):
-        S.query(User).filter(User.id == rider).update({User.load: User.load - 1})
+
+    if rider_id and new_status in ("DELIVERED", "CANCELLED"):
+        S.query(User).filter(User.id == rider_id).update({User.load: User.load - 1})
+
     S.commit()
-    if rider and new in ("DELIVERED", "CANCELLED"):
-        R.srem(f"rider_orders:{rider}", oid)
-    if new == "READY":
+
+    if rider_id and new_status in ("DELIVERED", "CANCELLED"):
+        R.srem(f"rider_orders:{rider_id}", oid)
+
+    if new_status == "READY":
         dispatch.delay(oid)
-    publish(o)
-    return jsonify(o.json())
+
+    publish(order)
+    return jsonify(order.json())
+
 
 @bp.get("/api/orders/<int:oid>/track")
 @auth("customer", "admin")
 def track(oid):
     own_order(oid)
-    sub = R.pubsub()
-    sub.subscribe(f"order:{oid}")            # subscribe first so no event is missed
-    first = json.dumps(snapshot(S.get(Order, oid)))
+    pubsub = R.pubsub()
+    pubsub.subscribe(f"order:{oid}")
+
+    current_order = S.get(Order, oid)
+    initial_data = json.dumps(snapshot(current_order))
     S.remove()
+
     def stream():
         try:
-            yield f"data: {first}\n\n"
+            yield f"data: {initial_data}\n\n"
             while True:
-                m = sub.get_message(ignore_subscribe_messages=True, timeout=15)
-                yield f"data: {m['data']}\n\n" if m else ": keepalive\n\n"
+                msg = pubsub.get_message(ignore_subscribe_messages=True, timeout=15)
+                if msg:
+                    yield f"data: {msg['data']}\n\n"
+                else:
+                    yield ": keepalive\n\n"
         finally:
-            sub.close()
-    return Response(stream(), mimetype="text/event-stream", headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"})
+            pubsub.close()
+
+    headers = {
+        "Cache-Control": "no-cache",
+        "X-Accel-Buffering": "no",
+    }
+    return Response(stream(), mimetype="text/event-stream", headers=headers)

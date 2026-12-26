@@ -2,34 +2,58 @@ import time
 from functools import wraps
 import jwt
 from flask import request, g
-from app.config import JWT_SECRET as SECRET
+from app.config import JWT_SECRET
 from app.extensions import S
 from app.models import Order
 from app.utils.errors import Err
 
-def token(u):
-    return jwt.encode({"sub": str(u.id), "role": u.role, "exp": int(time.time()) + 86400}, SECRET, "HS256")
+
+def token(user):
+    payload = {
+        "sub": str(user.id),
+        "role": user.role,
+        "exp": int(time.time()) + 86400,
+    }
+    return jwt.encode(payload, JWT_SECRET, algorithm="HS256")
+
 
 def auth(*roles):
-    def wrap(fn):
+    def decorator(fn):
         @wraps(fn)
-        def inner(*a, **kw):
-            raw = request.headers.get("Authorization", "").removeprefix("Bearer ") or request.args.get("token", "")
+        def wrapper(*args, **kwargs):
+            auth_header = request.headers.get("Authorization", "")
+            if auth_header.startswith("Bearer "):
+                raw_token = auth_header[len("Bearer "):]
+            else:
+                raw_token = request.args.get("token", "")
+
             try:
-                c = jwt.decode(raw, SECRET, algorithms=["HS256"])
+                claims = jwt.decode(raw_token, JWT_SECRET, algorithms=["HS256"])
             except jwt.PyJWTError:
                 raise Err("UNAUTHORIZED", "valid token required", 401)
-            if roles and c["role"] not in roles:
-                raise Err("FORBIDDEN", "wrong role", 403)
-            g.uid, g.role = int(c["sub"]), c["role"]
-            return fn(*a, **kw)
-        return inner
-    return wrap
 
-def own_order(oid):
-    o = S.get(Order, oid)
-    if not o:
+            if roles and claims["role"] not in roles:
+                raise Err("FORBIDDEN", "wrong role", 403)
+
+            g.uid = int(claims["sub"])
+            g.role = claims["role"]
+            return fn(*args, **kwargs)
+        return wrapper
+    return decorator
+
+
+def own_order(order_id):
+    order = S.get(Order, order_id)
+    if not order:
         raise Err("NOT_FOUND", "order not found", 404)
-    if g.role != "admin" and g.uid != {"customer": o.customer_id, "restaurant": o.restaurant_id, "rider": o.rider_id}[g.role]:
-        raise Err("FORBIDDEN", "not your order", 403)
-    return o
+
+    if g.role != "admin":
+        owner_map = {
+            "customer": order.customer_id,
+            "restaurant": order.restaurant_id,
+            "rider": order.rider_id,
+        }
+        if g.uid != owner_map.get(g.role):
+            raise Err("FORBIDDEN", "not your order", 403)
+
+    return order

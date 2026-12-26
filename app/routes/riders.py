@@ -9,29 +9,57 @@ from app.utils.security import auth
 
 bp = Blueprint("riders", __name__)
 
+
 @bp.post("/api/riders/<int:rid>/location")
 @auth("rider")
 def location(rid):
     if rid != g.uid:
         raise Err("FORBIDDEN", "not you", 403)
-    d = body(lat=(int, float), lng=(int, float))
-    if not (-85 <= d["lat"] <= 85 and -180 <= d["lng"] <= 180):
+
+    data = body(lat=(int, float), lng=(int, float))
+    lat = data["lat"]
+    lng = data["lng"]
+
+    if not (-85 <= lat <= 85 and -180 <= lng <= 180):
         raise Err("VALIDATION", "coordinates out of range")
-    pipe = R.pipeline()                      # Redis only: no database write per ping
-    pipe.geoadd("riders:geo", (d["lng"], d["lat"], rid))
+
+    pipe = R.pipeline()
+    pipe.geoadd("riders:geo", (lng, lat, rid))
     pipe.setex(f"alive:{rid}", 60, 1)
     pipe.smembers(f"rider_orders:{rid}")
-    for oid in pipe.execute()[-1]:
-        publish(S.get(Order, int(oid)))
+    results = pipe.execute()
+
+    active_orders = results[-1]
+    for oid in active_orders:
+        order = S.get(Order, int(oid))
+        if order:
+            publish(order)
+
     return "", 204
+
 
 @bp.get("/api/riders/<int:rid>/offers")
 @auth("rider")
 def offers(rid):
     if rid != g.uid:
         raise Err("FORBIDDEN", "not you", 403)
-    rows = S.query(Offer).filter(Offer.rider_id == rid, Offer.status == "pending", Offer.expires > time.time())
-    return jsonify(offers=[{"offer_id": x.id, "order_id": x.order_id} for x in rows])
+
+    now = time.time()
+    rows = S.query(Offer).filter(
+        Offer.rider_id == rid,
+        Offer.status == "pending",
+        Offer.expires > now,
+    )
+
+    offer_list = []
+    for row in rows:
+        offer_list.append({
+            "offer_id": row.id,
+            "order_id": row.order_id,
+        })
+
+    return jsonify(offers=offer_list)
+
 
 @bp.post("/api/riders/<int:rid>/offers/<int:fid>/accept")
 @auth("rider")
@@ -39,19 +67,38 @@ def accept(rid, fid):
     offer = S.get(Offer, fid)
     if rid != g.uid or not offer or offer.rider_id != rid:
         raise Err("NOT_FOUND", "offer not found", 404)
-    oid = offer.order_id
-    # three conditional updates in ONE transaction: all succeed or none do
-    ok = (S.query(Offer).filter(Offer.id == fid, Offer.status == "pending", Offer.expires > time.time())
-            .update({"status": "accepted"}, synchronize_session=False)
-          and S.query(Order).filter(Order.id == oid, Order.status == "READY", Order.rider_id.is_(None))
-            .update({"rider_id": rid}, synchronize_session=False)
-          and S.query(User).filter(User.id == rid, User.load < User.capacity)
-            .update({User.load: User.load + 1}, synchronize_session=False))
-    if not ok:
+
+    order_id = offer.order_id
+    now = time.time()
+
+    offer_updated = S.query(Offer).filter(
+        Offer.id == fid,
+        Offer.status == "pending",
+        Offer.expires > now,
+    ).update({"status": "accepted"}, synchronize_session=False)
+
+    order_updated = False
+    if offer_updated:
+        order_updated = S.query(Order).filter(
+            Order.id == order_id,
+            Order.status == "READY",
+            Order.rider_id.is_(None),
+        ).update({"rider_id": rid}, synchronize_session=False)
+
+    rider_updated = False
+    if order_updated:
+        rider_updated = S.query(User).filter(
+            User.id == rid,
+            User.load < User.capacity,
+        ).update({User.load: User.load + 1}, synchronize_session=False)
+
+    if not (offer_updated and order_updated and rider_updated):
         S.rollback()
         raise Err("OFFER_UNAVAILABLE", "expired, taken, or you are full", 409)
+
     S.commit()
-    R.sadd(f"rider_orders:{rid}", oid)
-    o = S.get(Order, oid)
-    publish(o)
-    return jsonify(o.json())
+    R.sadd(f"rider_orders:{rid}", order_id)
+
+    order = S.get(Order, order_id)
+    publish(order)
+    return jsonify(order.json())
