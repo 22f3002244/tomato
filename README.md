@@ -12,7 +12,7 @@ pip install -r requirements.txt
 ```
 
 ### 2. Configure environment
-Copy `.env.example` to `.env`:
+Copy `.env.example` to `.env`
 
 
 ### 3. Seed demo users

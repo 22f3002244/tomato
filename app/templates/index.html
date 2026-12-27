@@ -4,14 +4,13 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Tomato — Live Order Tracking</title>
-  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
   <link href="/static/css/style.css" rel="stylesheet">
 </head>
 <body>
   <main class="shell">
     <header class="topbar">
       <div class="brand">
-        <span class="brand-dot" aria-hidden="true"></span>
+        <span class="brand-badge" aria-hidden="true"></span>
         <div>
           <h1 class="brand-title">Tomato</h1>
           <p class="brand-sub">Live order tracking</p>
@@ -24,15 +23,15 @@
       <form id="track-form" class="lookup-form" novalidate>
         <div class="field field-id">
           <label for="id">Order ID</label>
-          <input id="id" class="input" placeholder="e.g. 1" inputmode="numeric" autocomplete="off" required>
+          <input id="id" class="input" placeholder="1" inputmode="numeric" autocomplete="off" required>
         </div>
         <div class="field field-token">
           <label for="tk">Customer Token</label>
-          <input id="tk" class="input mono" type="password" placeholder="Paste Bearer JWT token" autocomplete="off" required>
+          <input id="tk" class="input mono" type="password" placeholder="Paste Bearer JWT token..." autocomplete="off" required>
         </div>
         <div class="actions">
-          <button id="go" type="submit" class="btn-primary-tomato">Track</button>
-          <button id="stop" type="button" class="btn-ghost" hidden>Stop</button>
+          <button id="go" type="submit" class="btn-primary">Track</button>
+          <button id="stop" type="button" class="btn-secondary" hidden>Stop</button>
         </div>
       </form>
 
