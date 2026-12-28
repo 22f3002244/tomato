@@ -4,6 +4,7 @@ psycopg[binary]
 psycopg2-binary
 python-dotenv
 celery
+packaging
 redis
 PyJWT
 gunicorn
